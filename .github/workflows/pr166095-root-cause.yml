@@ -1,0 +1,117 @@
+name: PR 166095 root-cause investigation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  investigate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Install tools
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends valgrind binutils
+      - name: Fetch pinned rustc-perf
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/rust-lang/rustc-perf.git
+          git -C rustc-perf checkout --detach e32072d6fba69046f740046dff555827d4d5cdb3
+          mkdir -p results
+          git -C rustc-perf rev-parse HEAD > results/rustc-perf-commit.txt
+      - name: Install original CI artifacts
+        run: |
+          set -euo pipefail
+          cargo install rustup-toolchain-install-master --locked
+          rustup-toolchain-install-master \
+            058c701055c4b6f60f622d616afc0349911c38c3 \
+            69c679c7f1693fa41907ab7dc97728f3bf9bd6c2
+          rustc +058c701055c4b6f60f622d616afc0349911c38c3 -vV > results/baseline-compiler.txt
+          rustc +69c679c7f1693fa41907ab7dc97728f3bf9bd6c2 -vV > results/patched-compiler.txt
+      - name: Extract coerce machine code from both compilers
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re
+          import subprocess
+          from pathlib import Path
+          commits = {"baseline": "058c701055c4b6f60f622d616afc0349911c38c3", "patched": "69c679c7f1693fa41907ab7dc97728f3bf9bd6c2"}
+          output = Path("results/disassembly")
+          output.mkdir(parents=True, exist_ok=True)
+          for label, sha in commits.items():
+              root = Path.home() / ".rustup/toolchains" / sha
+              drivers = list(root.rglob("librustc_driver*.so"))
+              summary = [f"toolchain: {sha}", f"driver count: {len(drivers)}"]
+              for driver in drivers:
+                  summary.append(f"driver: {driver}")
+                  for dynamic in (False, True):
+                      cmd = ["nm", "-S", "-C", "--defined-only"]
+                      if dynamic:
+                          cmd.append("-D")
+                      cmd.append(str(driver))
+                      nm = subprocess.run(cmd, capture_output=True, text=True)
+                      summary.append(f"nm dynamic={dynamic} returncode={nm.returncode}")
+                      if nm.returncode != 0:
+                          summary.append(nm.stderr[:500])
+                          continue
+                      matches = []
+                      for line in nm.stdout.splitlines():
+                          if "FnCtxt" not in line or ">::coerce" not in line:
+                              continue
+                          match = re.match(r"^([a-fA-F0-9]+)\s+([a-fA-F0-9]+)\s+\w\s+(.+)$", line)
+                          if match:
+                              matches.append((int(match.group(1), 16), int(match.group(2), 16), match.group(3)))
+                      if matches:
+                          for index, (address, size, symbol) in enumerate(matches):
+                              summary.append(f"symbol: {symbol}, address=0x{address:x}, size={size}")
+                              if size == 0:
+                                  continue
+                              disasm = subprocess.run([
+                                  "objdump", "-d", "-M", "intel", "--no-show-raw-insn",
+                                  f"--start-address={address}", f"--stop-address={address+size}", str(driver)
+                              ], capture_output=True, text=True)
+                              (output / f"{label}-coerce-{index}.asm").write_text(disasm.stdout + disasm.stderr)
+                          break
+              (output / f"{label}-symbols.txt").write_text("\n".join(summary) + "\n")
+              print("\n".join(summary))
+          PY
+      - name: Profile both CI artifacts with Callgrind
+        working-directory: rustc-perf
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release -p collector
+          mkdir -p ../results/callgrind
+          ./target/release/collector \
+            profile_local callgrind \
+            +058c701055c4b6f60f622d616afc0349911c38c3 \
+            --rustc2 +69c679c7f1693fa41907ab7dc97728f3bf9bd6c2 \
+            --exact-match next-solver-stress \
+            --profiles Check \
+            --scenarios Full \
+            --backends Llvm \
+            --frontend-threads 1 \
+            --out-dir ../results/callgrind \
+            2>&1 | tee ../results/callgrind.log
+      - name: Collect Callgrind summaries
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          find results -maxdepth 3 -type f -printf '%p %s bytes\n' > results/file-manifest.txt
+          for file in results/callgrind/clgout-*; do
+            if [[ -f "$file" ]]; then
+              callgrind_annotate --inclusive=yes "$file" > "$file.inclusive.txt" || true
+            fi
+          done
+          grep -h -E 'FnCtxt.*coerce|PROGRAM TOTALS' results/callgrind/clgann-* > results/coerce-summary.txt || true
+      - name: Upload investigation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr166095-root-cause
+          path: results/
+          retention-days: 14
