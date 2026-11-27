@@ -21,6 +21,19 @@ jobs:
           git -C rustc-perf checkout --detach e32072d6fba69046f740046dff555827d4d5cdb3
           mkdir -p results
           git -C rustc-perf rev-parse HEAD > results/rustc-perf-commit.txt
+      - name: Enable instruction-address Callgrind profiling
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("rustc-perf/collector/src/bin/rustc-fake.rs")
+          src = path.read_text()
+          old = 'cmd.arg("--tool=callgrind")\\n                    .arg("--cache-sim=no")'
+          new = 'cmd.arg("--tool=callgrind")\\n                    .arg("--dump-instr=yes")\\n                    .arg("--cache-sim=no")'
+          assert src.count(old) == 1, "Callgrind instrumentation point changed"
+          path.write_text(src.replace(old, new))
+          print("PASS: Callgrind instruction-level profiling enabled")
+          PY
       - name: Install original CI artifacts
         run: |
           set -euo pipefail
@@ -85,17 +98,24 @@ jobs:
           set -euo pipefail
           cargo build --release -p collector
           mkdir -p ../results/callgrind
-          ./target/release/collector \
-            profile_local callgrind \
-            +058c701055c4b6f60f622d616afc0349911c38c3 \
-            --rustc2 +69c679c7f1693fa41907ab7dc97728f3bf9bd6c2 \
-            --exact-match next-solver-stress \
-            --profiles Check \
-            --scenarios Full \
-            --backends Llvm \
-            --frontend-threads 1 \
-            --out-dir ../results/callgrind \
-            2>&1 | tee ../results/callgrind.log
+          # Callgrind has no built-in diff in rustc-perf. Run separately
+          # so collector does not try to copy a non-existent diff file.
+          for pair in \
+            baseline:058c701055c4b6f60f622d616afc0349911c38c3 \
+            patched:69c679c7f1693fa41907ab7dc97728f3bf9bd6c2
+          do
+            label="${pair%%:*}"
+            sha="${pair#*:}"
+            ./target/release/collector \
+              profile_local callgrind "+$sha" \
+              --exact-match next-solver-stress \
+              --profiles Check \
+              --scenarios Full \
+              --backends Llvm \
+              --frontend-threads 1 \
+              --out-dir ../results/callgrind \
+              2>&1 | tee "../results/callgrind-${label}.log"
+          done
       - name: Collect Callgrind summaries
         if: always()
         shell: bash
