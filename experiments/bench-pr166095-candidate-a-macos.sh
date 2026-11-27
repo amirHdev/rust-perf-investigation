@@ -22,10 +22,32 @@ if [[ "$ORIG_SHA" != "$CAND_SHA" ]]; then
   false
 fi
 
-if ! git -C "$CAND" diff -- compiler/rustc_next_trait_solver/src/canonical/mod.rs | grep -q '^+#[[]inline(never)[]]'; then
-  printf 'ERROR: Candidate A noinline change not detected\n' >&2
+# Inspect the actual source, not just the *unstaged* git diff.
+# The old guard could reject an applied patch if it was staged or committed.
+SOURCE_REL="compiler/rustc_next_trait_solver/src/canonical/mod.rs"
+ORIG_SOURCE="$ORIG/$SOURCE_REL"
+CAND_SOURCE="$CAND/$SOURCE_REL"
+test -f "$ORIG_SOURCE"
+test -f "$CAND_SOURCE"
+
+if cmp -s "$ORIG_SOURCE" "$CAND_SOURCE"; then
+  printf 'ERROR: Original and Candidate A sources are identical: %s\n' "$SOURCE_REL" >&2
   false
 fi
+if ! grep -Fq '#[inline(never)]' "$CAND_SOURCE" ||
+   ! grep -Fq 'fn has_only_reflexive_outlives_components' "$CAND_SOURCE"; then
+  printf 'ERROR: Candidate A noinline helper not present in the working source\n' >&2
+  git -C "$CAND" status --short -- "$SOURCE_REL" >&2
+  false
+fi
+if grep -Fq 'fn has_only_reflexive_outlives_components' "$ORIG_SOURCE"; then
+  printf 'ERROR: Original already contains the experimental helper\n' >&2
+  false
+fi
+
+git -C "$CAND" diff --check
+printf 'PASS: Candidate A helper verified in source\n'
+git -C "$CAND" status --short -- "$SOURCE_REL"
 
 mkdir -p "$BENCH/src" "$OUT"
 BASE_URL="https://raw.githubusercontent.com/rust-lang/rustc-perf/$REV/collector/compile-benchmarks/next-solver-stress/src"
