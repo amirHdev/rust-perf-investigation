@@ -28,10 +28,11 @@ jobs:
           from pathlib import Path
           path = Path("rustc-perf/collector/src/bin/rustc-fake.rs")
           src = path.read_text()
-          old = 'cmd.arg("--tool=callgrind")\\n                    .arg("--cache-sim=no")'
-          new = 'cmd.arg("--tool=callgrind")\\n                    .arg("--dump-instr=yes")\\n                    .arg("--cache-sim=no")'
-          assert src.count(old) == 1, "Callgrind instrumentation point changed"
-          path.write_text(src.replace(old, new))
+          old = 'cmd.arg("--tool=callgrind")'
+          assert src.count(old) == 1, "Callgrind entry point changed"
+          new = old + chr(10) + '                    .arg("--dump-instr=yes")'
+          path.write_text(src.replace(old, new, 1))
+          assert '--dump-instr=yes' in path.read_text()
           print("PASS: Callgrind instruction-level profiling enabled")
           PY
       - name: Install original CI artifacts
