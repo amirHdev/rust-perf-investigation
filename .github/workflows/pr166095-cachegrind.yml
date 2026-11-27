@@ -1,0 +1,68 @@
+name: PR 166095 PGO Cachegrind
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cachegrind:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+
+    steps:
+      - name: Install dependencies
+        run: |
+          set -e
+          test "$(uname -m)" = x86_64
+          sudo apt-get update
+          sudo apt-get install -y valgrind
+
+      - name: Clone rustc-perf
+        run: |
+          git clone --depth 1 \
+            https://github.com/rust-lang/rustc-perf.git
+
+      - name: Install PGO CI compilers
+        run: |
+          set -e
+
+          cargo install rustup-toolchain-install-master --locked
+
+          rustup-toolchain-install-master \
+            058c701055c4b6f60f622d616afc0349911c38c3 \
+            69c679c7f1693fa41907ab7dc97728f3bf9bd6c2
+
+          rustc +058c701055c4b6f60f622d616afc0349911c38c3 -vV
+          rustc +69c679c7f1693fa41907ab7dc97728f3bf9bd6c2 -vV
+
+      - name: Run Cachegrind comparison
+        working-directory: rustc-perf
+        run: |
+          set -euo pipefail
+
+          cargo build --release -p collector
+          mkdir -p results
+
+          git rev-parse HEAD > results/rustc-perf-commit.txt
+
+          ./target/release/collector \
+            profile_local cachegrind \
+            +058c701055c4b6f60f622d616afc0349911c38c3 \
+            --rustc2 +69c679c7f1693fa41907ab7dc97728f3bf9bd6c2 \
+            --exact-match next-solver-stress \
+            --profiles Check \
+            --scenarios Full \
+            --backends Llvm \
+            --frontend-threads 1 \
+            --out-dir results \
+            2>&1 | tee results/cachegrind.log
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr166095-pgo-cachegrind
+          path: rustc-perf/results/
+          retention-days: 14
