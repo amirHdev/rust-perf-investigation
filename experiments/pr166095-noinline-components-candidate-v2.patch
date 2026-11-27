@@ -28,7 +28,6 @@ diff --git a/compiler/rustc_next_trait_solver/src/canonical/mod.rs b/compiler/ru
              && !t.has_infer()
              && !t.has_escaping_bound_vars()
          {
-+            has_only_reflexive_outlives_components(delegate.cx(), t, rhs)
 -            let mut components = Default::default();
 -
 -            rustc_type_ir::outlives::push_outlives_components(delegate.cx(), t, &mut components);
@@ -41,6 +40,7 @@ diff --git a/compiler/rustc_next_trait_solver/src/canonical/mod.rs b/compiler/ru
 -                            if *r == rhs
 -                    )
 -                })
++            has_only_reflexive_outlives_components(delegate.cx(), t, rhs)
          } else {
              false
          };
